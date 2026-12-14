@@ -6,8 +6,10 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import { AlertCircle, ArrowRight, Loader2 } from "lucide-react";
 import { ApiError, login, signup } from "@/lib/api";
+import { useServerWake } from "@/hooks/useServerWake";
 import Aperture from "./Aperture";
 import Logo from "./Logo";
+import ServerWakeBanner from "./ServerWakeBanner";
 
 export default function AuthShell({ mode }: { mode: "login" | "signup" }) {
   const router = useRouter();
@@ -17,12 +19,21 @@ export default function AuthShell({ mode }: { mode: "login" | "signup" }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const isSignup = mode === "signup";
+  const wake = useServerWake({ autoStart: true });
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
     try {
+      if (wake.status !== "ready") {
+        const up = await wake.start();
+        if (!up) {
+          setError("The server is still starting up. Please click \"Check again\" or try once more in a moment.");
+          setLoading(false);
+          return;
+        }
+      }
       // The server sets an httpOnly session cookie; the browser never sees the token.
       if (isSignup) await signup(name, email, password);
       else await login(email, password);
@@ -80,6 +91,8 @@ export default function AuthShell({ mode }: { mode: "login" | "signup" }) {
             </label>
           </div>
 
+          <ServerWakeBanner status={wake.status} elapsedSec={wake.elapsedSec} onRetry={wake.retry} className="mt-5" />
+
           {error && (
             <div role="alert" className="mt-5 flex items-start gap-2 rounded-xl border border-red-400/25 bg-red-400/[0.07] px-3.5 py-3 text-[13px] text-red-200/90">
               <AlertCircle size={15} className="mt-px shrink-0" /> {error}
@@ -87,7 +100,14 @@ export default function AuthShell({ mode }: { mode: "login" | "signup" }) {
           )}
 
           <button disabled={loading} className="btn-lens mt-8 w-full disabled:opacity-70">
-            {loading ? <Loader2 size={16} className="animate-spin" /> : <>{isSignup ? "Create account" : "Log in"} <ArrowRight size={16} /></>}
+            {loading ? (
+              <span className="inline-flex items-center gap-2">
+                <Loader2 size={16} className="animate-spin" />
+                {wake.status === "waking" ? "Waiting for server…" : null}
+              </span>
+            ) : (
+              <>{isSignup ? "Create account" : "Log in"} <ArrowRight size={16} /></>
+            )}
           </button>
 
           <p className="mt-6 text-center text-sm text-white/40">

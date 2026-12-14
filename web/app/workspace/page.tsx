@@ -6,7 +6,9 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUp, FileText, FileUp, LogOut, Menu, ShieldCheck, SearchX, Sparkles, Table2, Trash2, TriangleAlert, X } from "lucide-react";
 import Logo from "@/components/Logo";
 import Library from "@/components/Library";
+import ServerWakeBanner from "@/components/ServerWakeBanner";
 import SourcePanel from "@/components/SourcePanel";
+import { useServerWake } from "@/hooks/useServerWake";
 import { ApiError, askQuestion, deleteDocument, listDocuments, logout, me, uploadDocument } from "@/lib/api";
 import { SUGGESTIONS, type Answer, type Citation, type Doc, type User } from "@/lib/types";
 
@@ -131,6 +133,8 @@ export default function Workspace() {
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [libOpen, setLibOpen] = useState(false);
+  const [slowBusy, setSlowBusy] = useState(false);
+  const { status: wakeStatus, elapsedSec: wakeElapsedSec, start: startWake, retry: retryWake } = useServerWake({ autoStart: true });
 
   const fileRef = useRef<HTMLInputElement>(null);
   const replaceTarget = useRef<Doc | null>(null);
@@ -169,22 +173,59 @@ export default function Workspace() {
     setDocsLoaded(true);
   }, [say]);
 
+  const loadSession = useCallback(async (isCancelled: () => boolean) => {
+    try {
+      const u = await me();
+      if (isCancelled()) return;
+      setUser(u);
+      await refresh();
+    } catch (e) {
+      if (isCancelled()) return;
+      if (e instanceof ApiError && e.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      if (e instanceof ApiError && (e.status === 0 || e.status >= 500)) {
+        const up = await startWake();
+        if (isCancelled()) return;
+        if (up) {
+          try {
+            const u = await me();
+            if (isCancelled()) return;
+            setUser(u);
+            await refresh();
+            return;
+          } catch (retryErr) {
+            if (isCancelled()) return;
+            if (retryErr instanceof ApiError && retryErr.status === 401) {
+              router.replace("/login");
+              return;
+            }
+            setDocsLoaded(true);
+            handleError(retryErr);
+            return;
+          }
+        }
+      }
+      setDocsLoaded(true);
+      handleError(e);
+    }
+  }, [refresh, router, handleError, startWake]);
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const u = await me();
-        if (cancelled) return;
-        setUser(u);
-        await refresh();
-      } catch (e) {
-        if (cancelled) return;
-        if (e instanceof ApiError && e.status === 401) router.replace("/login");
-        else { setDocsLoaded(true); handleError(e); }
-      }
-    })();
+    void loadSession(() => cancelled);
     return () => { cancelled = true; };
-  }, [refresh, router, handleError]);
+  }, [loadSession]);
+
+  useEffect(() => {
+    if (!busy) {
+      setSlowBusy(false);
+      return;
+    }
+    const t = setTimeout(() => setSlowBusy(true), 4000);
+    return () => clearTimeout(t);
+  }, [busy]);
 
   // Poll while anything is still being processed.
   const anyProcessing = docs.some((d) => d.status === "processing");
@@ -277,11 +318,21 @@ export default function Workspace() {
 
   if (!user) {
     return (
-      <div className="flex h-screen items-center justify-center">
+      <div className="flex h-screen flex-col items-center justify-center gap-6 px-6">
         <span className="relative flex h-3 w-3">
           <span className="absolute inline-flex h-full w-full animate-pulseRing rounded-full bg-lens" />
           <span className="relative inline-flex h-3 w-3 rounded-full bg-lens" />
         </span>
+        <ServerWakeBanner
+          status={wakeStatus}
+          elapsedSec={wakeElapsedSec}
+          onRetry={() => {
+            void retryWake().then((ok) => {
+              if (ok) void loadSession(() => false);
+            });
+          }}
+          className="w-full max-w-md"
+        />
       </div>
     );
   }
@@ -393,12 +444,19 @@ export default function Workspace() {
                     ),
                   )}
                   {busy && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-3 pl-11 font-mono text-xs text-lens/80">
-                      <span className="relative flex h-2.5 w-2.5">
-                        <span className="absolute inline-flex h-full w-full animate-pulseRing rounded-full bg-lens" />
-                        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-lens" />
-                      </span>
-                      Searching your documents · verifying every quote
+                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-1.5 pl-11">
+                      <div className="flex items-center gap-3 font-mono text-xs text-lens/80">
+                        <span className="relative flex h-2.5 w-2.5">
+                          <span className="absolute inline-flex h-full w-full animate-pulseRing rounded-full bg-lens" />
+                          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-lens" />
+                        </span>
+                        Searching your documents · verifying every quote
+                      </div>
+                      {slowBusy && (
+                        <p className="text-xs text-white/45">
+                          Taking longer than usual — if the server paused after 15 minutes of inactivity, waking up takes ~50 seconds.
+                        </p>
+                      )}
                     </motion.div>
                   )}
                 </div>
